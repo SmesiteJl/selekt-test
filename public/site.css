@@ -179,7 +179,7 @@ button.compact { min-height: 2.4rem; padding: .35rem .8rem; }
 .detail-id, .table-note, .lead-link { display: block; margin-top: .2rem; }
 .detail-id, .table-note { color: var(--muted); font-size: .83rem; font-weight: 400; overflow-wrap: anywhere; }
 .delivery-state { display: inline-block; padding: .22rem .48rem; border-radius: .25rem; background: var(--accent-tint); color: var(--ink); font-weight: 650; }
-.state-retry, .state-review { background: #fff0d7; color: #6d4810; }
+.state-retry, .state-reconcile_queued, .state-review { background: #fff0d7; color: #6d4810; }
 .state-fix { background: var(--error-tint); color: var(--error); }
 .state-sent { background: var(--success-tint); color: var(--success); }
 .pagination { display: flex; flex-wrap: wrap; gap: 1rem; margin-top: 1rem; }

@@ -1,6 +1,5 @@
 UPDATE applications
-SET temporary_failures = IF(status = 'fix', 0, temporary_failures),
+SET temporary_failures = 0,
     available_at = GREATEST(COALESCE(available_at, UTC_TIMESTAMP(6)), UTC_TIMESTAMP(6)),
     status = 'retry'
-WHERE uuid = :uuid AND status IN ('fix','retry') AND step = 'classify'
-  AND last_result IN ('temporary','rejected') AND lease_token IS NULL
+WHERE uuid = :uuid AND status = 'fix' AND lease_token IS NULL

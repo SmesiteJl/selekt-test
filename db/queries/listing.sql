@@ -1,4 +1,9 @@
-SELECT id, uuid, name, created_at, status, step, priority, priority_source, priority_reason, lead_id,
-       portal_host, attempt_count, last_attempt_at, last_result, available_at, error_code, error_http,
-       reconcile_pending, lease_until
-FROM applications WHERE id < :before ORDER BY id DESC LIMIT 51
+SELECT app.uuid, app.name, app.created_at, app.status, app.priority, app.priority_reason,
+       app.lead_id, app.portal_host, app.available_at, app.error_code
+FROM applications AS app
+LEFT JOIN applications AS anchor ON anchor.uuid = :before
+WHERE anchor.uuid IS NULL
+   OR app.created_at < anchor.created_at
+   OR (app.created_at = anchor.created_at AND app.uuid < anchor.uuid)
+ORDER BY app.created_at DESC, app.uuid DESC
+LIMIT 51
