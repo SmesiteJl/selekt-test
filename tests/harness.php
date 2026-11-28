@@ -138,7 +138,7 @@ function qaLead(int $id): array
 function qaListing(array $row, int ...$ids): array
 {
     return qaResponse(200, ['result' => ['items' => array_map(static fn(int $id): array => [
-        'id' => $id, 'originatorId' => $row['originator_id'], 'originId' => $row['origin_id'],
+        'id' => $id, 'originatorId' => $row['originator_id'], 'originId' => $row['uuid'],
     ], $ids)]]);
 }
 
@@ -153,15 +153,17 @@ function qaMethod(string $url): string
     };
 }
 
-function qaCheckAdd(array $payload, array $row, string $priority): void
+function qaCheckAdd(string $url, array $payload, array $row, string $priority): void
 {
+    qaEqual('adding', $row['status'], 'add reached the network before its durable marker');
+    qaCheck(is_string($row['portal_host']) && $row['portal_host'] !== '', 'add portal was not saved');
+    qaEqual($row['portal_host'], parse_url($url, PHP_URL_HOST), 'add did not use the saved portal');
     $fields = $payload['fields'] ?? [];
     qaEqual($row['name'], $fields['name'] ?? null, 'add omitted the original name');
     qaEqual($row['comment'], $fields['comments'] ?? null, 'add changed the original comment');
     qaEqual($row['phone'], $fields['phone'][0]['value'] ?? null, 'add omitted the original phone');
     qaEqual($row['email'], $fields['email'][0]['value'] ?? null, 'add omitted the original email');
-    qaEqual($row['uuid'], $row['origin_id'], 'add identity was not saved first');
-    qaEqual($row['origin_id'], $fields['originId'] ?? null, 'add omitted the saved external ID');
+    qaEqual($row['uuid'], $fields['originId'] ?? null, 'add omitted the application UUID');
     qaCheck(is_string($row['originator_id']) && $row['originator_id'] !== '', 'originator was not saved');
     qaEqual($row['originator_id'], $fields['originatorId'] ?? null, 'add omitted the saved originator');
     $priorityField = setting('BITRIX_PRIORITY_FIELD');
@@ -169,13 +171,15 @@ function qaCheckAdd(array $payload, array $row, string $priority): void
     qaEqual($priorityId, (string) ($fields[$priorityField] ?? ''), 'add did not use the configured priority enum');
 }
 
-function qaCheckList(array $payload, array $row): void
+function qaCheckList(string $url, array $payload, array $row): void
 {
+    qaEqual('reconciling', $row['status'], 'list reached the network without an active reconciliation');
+    qaCheck(is_string($row['portal_host']) && $row['portal_host'] !== '', 'saved list portal is missing');
+    qaEqual($row['portal_host'], parse_url($url, PHP_URL_HOST), 'list did not use the saved portal');
     qaCheck(is_string($row['originator_id']) && $row['originator_id'] !== '', 'saved originator is missing');
-    qaEqual($row['uuid'], $row['origin_id'], 'saved external ID is missing');
     qaEqual([
         ['originatorId', '=', $row['originator_id']],
-        ['originId', '=', $row['origin_id']],
+        ['originId', '=', $row['uuid']],
     ], $payload['filter'] ?? null, 'list must filter by both saved identifiers only');
 }
 
@@ -197,7 +201,7 @@ final class QaTransport
         qaCheck($call !== null, 'unexpected remote call (possibly a second add)');
         [$method, $response] = $call;
         qaEqual($method, qaMethod($url), 'remote operation ran in an unsafe order');
-        return $response instanceof Closure ? $response($payload) : $response;
+        return $response instanceof Closure ? $response($payload, $url) : $response;
     }
 
     public function done(): void
@@ -215,7 +219,7 @@ final class QaDatabase
         qaEqual('selekt_acceptance', $this->pdo->query('SELECT DATABASE()')->fetchColumn(), 'not the disposable QA database');
         qaEqual(1, (int) $this->pdo->query("SELECT GET_LOCK('selekt_acceptance_cli', 0)")->fetchColumn(), 'another acceptance run is active');
         qaEqual(0, (int) $this->pdo->query("SELECT COUNT(*) FROM applications
-            WHERE status IN ('pending','working','retry') OR reconcile_pending = TRUE")->fetchColumn(),
+            WHERE status IN ('pending','preparing','adding','retry','reconcile_queued','reconciling')")->fetchColumn(),
             'QA database contains unfinished work; use a fresh disposable Compose volume');
     }
 
@@ -276,20 +280,18 @@ function qaSent(QaDatabase $db, array $submission, int $id): array
 {
     $row = $db->row($submission);
     qaEqual('sent', $row['status'], 'application was not sent');
-    qaEqual('done', $row['step'], 'sent application has an unfinished step');
     qaEqual($id, (int) $row['lead_id'], 'incorrect CRM lead ID persisted');
     qaEqual(null, $row['lease_token'], 'completed work still holds a lease');
-    qaEqual(0, (int) $row['reconcile_pending'], 'completed work still has pending reconciliation');
+    qaEqual(null, $row['lease_until'], 'completed work still has a lease deadline');
     return $row;
 }
 
-function qaReview(QaDatabase $db, array $submission, bool $pending): array
+function qaReview(QaDatabase $db, array $submission, bool $queued): array
 {
     $row = $db->row($submission);
-    qaEqual('review', $row['status'], 'ambiguous add did not stay in review');
-    qaEqual('reconcile', $row['step'], 'ambiguous add became eligible for another add');
+    qaEqual($queued ? 'reconcile_queued' : 'review', $row['status'], 'reconciliation job has the wrong durable state');
     qaEqual(null, $row['lead_id'], 'ambiguous result was treated as an identified lead');
-    qaEqual((int) $pending, (int) $row['reconcile_pending'], 'reconciliation job has the wrong durable state');
+    qaEqual(null, $row['lease_token'], 'inactive reconciliation still holds a lease');
     qaCheck(is_string($row['error_code']) && $row['error_code'] !== '', 'review did not retain a diagnostic code');
     return $row;
 }

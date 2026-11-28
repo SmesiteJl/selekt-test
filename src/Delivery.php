@@ -21,20 +21,19 @@ final class Delivery
             return false;
         }
         $this->observe('claimed', $row);
-        if ($row['step'] === 'reconcile') {
+        if ($row['status'] === 'reconciling') {
             $outcome = $this->integrations->reconcile($row);
             $this->observe('list_returned', $row);
-            $this->observe('before_result', $row);
             if ($outcome['kind'] === 'sent') {
-                $this->applications->finish($row, 'sent', 'done', 'found', $outcome);
+                $this->applications->finish($row, 'sent', $outcome);
             } else {
-                $this->applications->finish($row, 'review', 'reconcile', 'not_found', $outcome);
+                $this->applications->finish($row, 'review', $outcome);
             }
             return true;
         }
 
         if ($row['portal_host'] !== null && $row['portal_host'] !== $this->integrations->portalHost) {
-            $this->applications->finish($row, 'fix', 'classify', 'rejected', ['code' => 'portal_changed']);
+            $this->applications->finish($row, 'fix', ['code' => 'portal_changed']);
             return true;
         }
         if ($row['priority'] === null) {
@@ -48,22 +47,20 @@ final class Delivery
         if (!$this->applications->markAdd($row, $this->integrations->portalHost)) {
             return true;
         }
-        $row['step'] = 'add';
+        $row['status'] = 'adding';
         $row['portal_host'] ??= $this->integrations->portalHost;
         $row['originator_id'] ??= Applications::ORIGINATOR;
-        $row['origin_id'] ??= $row['uuid'];
         $this->observe('marked', $row);
 
         // Once marked, all failures other than a proven refusal lead to read-only reconciliation.
         $outcome = $this->integrations->add($row);
         $this->observe('add_returned', $row);
-        $this->observe('before_result', $row);
         switch ($outcome['kind']) {
             case 'sent':
-                $this->applications->finish($row, 'sent', 'done', 'sent', $outcome);
+                $this->applications->finish($row, 'sent', $outcome);
                 break;
             case 'rejected':
-                $this->applications->finish($row, 'fix', 'classify', 'rejected', $outcome);
+                $this->applications->finish($row, 'fix', $outcome);
                 break;
             case 'temporary':
                 $delay = self::RETRY_DELAYS[$row['temporary_failures']] ?? null;
@@ -71,12 +68,11 @@ final class Delivery
                 if ($delay !== null || $retryAfter > 0) {
                     $outcome['delay'] = max($delay ?? 0, $retryAfter);
                 }
-                $this->applications->finish($row, $delay === null ? 'fix' : 'retry', 'classify', 'temporary', $outcome);
+                $this->applications->finish($row, $delay === null ? 'fix' : 'retry', $outcome, true);
                 break;
             default:
                 $outcome['delay'] = 0;
-                $outcome['reconcile'] = true;
-                if ($this->applications->finish($row, 'review', 'reconcile', 'unknown', $outcome)) {
+                if ($this->applications->finish($row, 'reconcile_queued', $outcome)) {
                     $this->observe('review_queued', $row);
                 }
         }

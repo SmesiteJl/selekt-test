@@ -142,23 +142,14 @@ function deliveryStatus(string $status): string
 {
     return match ($status) {
         'pending' => 'Ожидает обработки',
-        'working' => 'Обрабатывается',
+        'preparing', 'adding' => 'Обрабатывается',
         'retry' => 'Ожидает повтора',
         'fix' => 'Требуется исправление',
+        'reconcile_queued' => 'Сверка в очереди',
+        'reconciling' => 'Сверяется с CRM',
         'review' => 'Требуется сверка',
         'sent' => 'Отправлена',
         default => 'Неизвестный статус',
-    };
-}
-
-function deliveryStep(string $step): string
-{
-    return match ($step) {
-        'classify' => 'Подготовка к отправке',
-        'add' => 'Создание лида',
-        'reconcile' => 'Сверка с CRM',
-        'done' => 'Завершено',
-        default => '—',
     };
 }
 
@@ -166,14 +157,15 @@ function deliveryReason(?string $code): string
 {
     return match ($code) {
         'empty_comment' => 'Комментарий не указан.',
+        'llm_config' => 'Модель не настроена.',
         'llm_timeout' => 'Модель не ответила вовремя.',
         'llm_transport' => 'Не удалось соединиться с моделью.',
         'llm_http' => 'Сервис модели вернул ошибку.',
         'llm_response' => 'Ответ модели не удалось разобрать.',
         'llm_refusal' => 'Модель отказалась оценивать комментарий.',
-        'unknown_outcome' => 'Не подтверждено, был ли создан лид.',
         'lease_expired' => 'Обработка прервалась после возможной отправки.',
         'portal_changed' => 'Исходный портал недоступен с текущими настройками.',
+        'crm_connect' => 'Не удалось установить соединение с CRM.',
         'crm_timeout' => 'CRM не ответила вовремя.',
         'crm_transport' => 'Связь с CRM прервалась.',
         'crm_response' => 'CRM вернула неожиданный ответ.',
@@ -197,15 +189,6 @@ function priorityLabel(?string $priority): string
         'normal' => 'Обычный',
         'high' => 'Высокий',
         default => 'Не назначен',
-    };
-}
-
-function prioritySource(?string $source): string
-{
-    return match ($source) {
-        'llm' => 'Модель',
-        'fallback' => 'Резервное правило',
-        default => '—',
     };
 }
 
@@ -254,7 +237,6 @@ function showListing(array $rows): void
                         <th scope="col" role="columnheader">Принята</th>
                         <th scope="col" role="columnheader">Статус</th>
                         <th scope="col" role="columnheader">Приоритет</th>
-                        <th scope="col" role="columnheader">Последняя попытка</th>
                         <th scope="col" role="columnheader">Следующий повтор</th>
                         <th scope="col" role="columnheader">Причина</th>
                     </tr>
@@ -273,9 +255,8 @@ function showListing(array $rows): void
                         </td>
                         <td role="cell" data-label="Приоритет">
                             <?= viewText(priorityLabel($row['priority'])) ?>
-                            <?php if ($row['priority_source'] === 'fallback'): ?><span class="table-note">Резервное правило</span><?php endif; ?>
+                            <?php if ($row['priority_reason'] !== null): ?><span class="table-note">Резервное правило</span><?php endif; ?>
                         </td>
-                        <td role="cell" data-label="Последняя попытка"><?= viewTime($row['last_attempt_at']) ?></td>
                         <td role="cell" data-label="Следующий повтор"><?= viewTime($row['status'] === 'retry' ? $row['available_at'] : null) ?></td>
                         <td role="cell" data-label="Причина"><?= viewText(deliveryReason($row['error_code'] ?? $row['priority_reason'])) ?></td>
                     </tr>
@@ -286,7 +267,7 @@ function showListing(array $rows): void
         <?php if ($hasNext || isset($_GET['before'])): ?>
             <nav class="pagination" aria-label="Страницы журнала">
                 <?php if (isset($_GET['before'])): ?><a href="/admin">К новым заявкам</a><?php endif; ?>
-                <?php if ($hasNext): ?><a href="/admin?before=<?= viewText($rows[array_key_last($rows)]['id']) ?>">Более ранние заявки</a><?php endif; ?>
+                <?php if ($hasNext): ?><a href="/admin?before=<?= viewText($rows[array_key_last($rows)]['uuid']) ?>">Более ранние заявки</a><?php endif; ?>
             </nav>
         <?php endif; ?>
     </main>
@@ -298,10 +279,8 @@ function showApplication(array $row, ?string $notice): void
 {
     $lead = leadLink($row);
     $status = $row['status'];
-    $retry = in_array($status, ['retry', 'fix'], true) && $row['step'] === 'classify'
-        && in_array($row['last_result'], ['temporary', 'rejected'], true);
-    $review = $status === 'review' && $row['step'] === 'reconcile';
-    $reconcile = $review && !$row['reconcile_pending'];
+    $retry = $status === 'fix';
+    $reconcile = $status === 'review';
 
     pageStart('Заявка: ' . $row['name'], 'operator-page');
     operatorBar();
@@ -327,19 +306,17 @@ function showApplication(array $row, ?string $notice): void
                 <h2 id="delivery-heading">Доставка</h2>
                 <dl>
                     <dt>Статус</dt><dd><span class="delivery-state state-<?= viewText($status) ?>"><?= viewText(deliveryStatus($status)) ?></span></dd>
-                    <dt>Шаг</dt><dd><?= viewText(deliveryStep($row['step'])) ?></dd>
                     <dt>Приоритет</dt><dd><?= viewText(priorityLabel($row['priority'])) ?></dd>
-                    <dt>Источник приоритета</dt><dd><?= viewText(prioritySource($row['priority_source'])) ?></dd>
+                    <?php if ($row['priority'] !== null): ?>
+                        <dt>Источник приоритета</dt><dd><?= $row['priority_reason'] === null ? 'Модель' : 'Резервное правило' ?></dd>
+                    <?php endif; ?>
                     <?php if ($row['priority_reason'] !== null): ?>
                         <dt>Причина резервной оценки</dt><dd><?= viewText(deliveryReason($row['priority_reason'])) ?></dd>
                     <?php endif; ?>
-                    <dt>Число попыток</dt><dd><?= viewText($row['attempt_count']) ?></dd>
-                    <dt>Последняя попытка, UTC</dt><dd><?= viewTime($row['last_attempt_at']) ?></dd>
                     <?php if ($status === 'retry'): ?><dt>Следующий повтор, UTC</dt><dd><?= viewTime($row['available_at']) ?></dd><?php endif; ?>
                     <?php if ($row['error_code'] !== null): ?>
                         <dt>Причина сбоя доставки</dt><dd><?= viewText(deliveryReason($row['error_code'])) ?></dd>
                     <?php endif; ?>
-                    <?php if ($row['error_http'] !== null): ?><dt>HTTP-статус CRM</dt><dd><?= viewText($row['error_http']) ?></dd><?php endif; ?>
                     <?php if ($lead !== null): ?>
                         <dt>Карточка CRM</dt><dd><a href="<?= viewText($lead) ?>">Лид №<?= viewText($row['lead_id']) ?></a></dd>
                     <?php endif; ?>
@@ -348,11 +325,11 @@ function showApplication(array $row, ?string $notice): void
                     <form method="post" action="/admin/applications/<?= viewText($row['uuid']) ?>/<?= $retry ? 'retry' : 'reconcile' ?>" class="delivery-action">
                         <input type="hidden" name="csrf" value="<?= viewText(operatorCsrf()) ?>">
                         <p><?= $retry
-                            ? ($status === 'fix' ? 'Запросите повтор после устранения причины сбоя.' : 'Повтор не начнётся раньше указанного времени.')
+                            ? 'Запросите повтор после устранения причины сбоя.'
                             : 'Будет выполнен поиск исходного лида без создания нового.' ?></p>
                         <button type="submit"><?= $retry ? 'Повторить' : 'Проверить в CRM' ?></button>
                     </form>
-                <?php elseif ($review && $row['reconcile_pending']): ?>
+                <?php elseif ($status === 'reconcile_queued'): ?>
                     <p class="notice">Проверка в CRM ожидает запуска.</p>
                 <?php endif; ?>
             </section>

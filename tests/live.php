@@ -25,9 +25,7 @@ function qaLiveAddChild(string $stage, string $uuid): never
         qaEqual('add', qaMethod($url), 'live add process must not call another remote operation');
         qaEqual(null, $id, 'refusing a second real add');
         $row = $database->row($submission);
-        qaEqual('add', $row['step'], 'refusing live add without a durable marker');
-        qaEqual($row['portal_host'], parse_url($url, PHP_URL_HOST), 'live add selected a different portal');
-        qaCheckAdd($payload, $row, 'normal');
+        qaCheckAdd($url, $payload, $row, 'normal');
         $response = Integrations::postJson($url, $payload, $headers, $timeout);
         qaCheck($response['status'] === 200 && $response['error'] === null, 'live add did not return a confirmed success');
         $body = json_decode($response['body'], true, 32, JSON_THROW_ON_ERROR);
@@ -81,7 +79,7 @@ function qaLive(QaDatabase $database): void
             $row = $database->row($submission);
             qaEqual(null, $row['lead_id'], 'interruption happened after persisting the lead ID');
             if ($stage === 'add_returned') {
-                qaEqual('add', $row['step'], 'interrupted live add lost its marker');
+                qaEqual('adding', $row['status'], 'interrupted live add lost its marker');
                 $database->fixture('expire-lease', $submission);
             } else {
                 qaReview($database, $submission, true);
@@ -93,8 +91,7 @@ function qaLive(QaDatabase $database): void
                 qaEqual('list', qaMethod($url), 'refusing a second real add during reconciliation');
                 qaEqual(0, $lists++, 'unexpected additional real list');
                 $row = $database->row($submission);
-                qaEqual($row['portal_host'], parse_url($url, PHP_URL_HOST), 'live list selected a different portal');
-                qaCheckList($payload, $row);
+                qaCheckList($url, $payload, $row);
                 return Integrations::postJson($url, $payload, $headers, $timeout);
             };
             qaEqual(true, qaWorker($post)->runOne(), 'restart did not handle live reconciliation');
