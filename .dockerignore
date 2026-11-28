@@ -1,0 +1,15 @@
+**
+!docker/
+!docker/site.conf
+!public/
+!public/**
+!src/
+!src/**
+!bin/
+!bin/worker.php
+!db/
+!db/queries/
+!db/queries/*.sql
+**/.env*
+**/.git
+**/.git/**
