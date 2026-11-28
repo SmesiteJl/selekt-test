@@ -1,0 +1,4 @@
+services:
+  worker:
+    volumes:
+      - ./tests:/app/tests:ro
