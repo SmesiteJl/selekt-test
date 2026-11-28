@@ -69,11 +69,11 @@ function showIntake(): void
                               aria-describedby="comment-error"></textarea>
                     <span class="field-error" id="comment-error"></span>
                 </div>
-                <p id="intake-status" class="notice" role="status" aria-atomic="true"></p>
                 <div class="form-actions">
                     <button id="intake-submit" type="submit" disabled>Отправить заявку</button>
                     <button id="intake-separate" class="secondary" type="button" hidden>Начать отдельную заявку</button>
                 </div>
+                <p id="intake-status" class="notice" role="status" aria-atomic="true"></p>
             </form>
         </section>
     </main>

@@ -58,7 +58,7 @@ function validateApplication(array $fields): array
     } elseif (applicationLength($rawPhone) > APPLICATION_PHONE_LIMIT) {
         $errors['phone'] = 'Телефон должен содержать не больше ' . APPLICATION_PHONE_LIMIT . ' символов.';
     } elseif (preg_match('/\A\+?[0-9 ().-]+\z/', $phone) !== 1) {
-        $errors['phone'] = 'Используйте цифры, пробелы, скобки, дефисы, точки и + в начале номера.';
+        $errors['phone'] = 'Цифры, пробелы, скобки, точки, дефисы и + в начале.';
     } else {
         $digits = str_replace(['+', ' ', '(', ')', '.', '-'], '', $phone);
         if (strlen($digits) < 7 || strlen($digits) > 15) {

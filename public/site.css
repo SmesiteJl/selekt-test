@@ -31,11 +31,16 @@ a:hover { text-decoration-thickness: 2px; }
     outline-offset: 3px;
 }
 
-.intake-page { display: grid; min-height: 100vh; place-items: center; padding: clamp(1rem, 4vw, 4rem); }
+html:has(> .intake-page) { scrollbar-gutter: stable; }
+.intake-page {
+    padding: clamp(1rem, 5vh, 4rem) clamp(.75rem, 4vw, 4rem);
+    overflow-wrap: anywhere;
+}
 .intake {
     display: grid;
     grid-template-columns: minmax(0, 36fr) minmax(0, 64fr);
     width: min(100%, 69rem);
+    margin-inline: auto;
     background: var(--white);
     border: 1px solid var(--line);
     border-radius: 1rem;
@@ -64,10 +69,16 @@ a:hover { text-decoration-thickness: 2px; }
     border-top: 1px dashed #a998d2;
     font-size: .9375rem;
 }
-.intake-sheet { min-width: 0; padding: clamp(1.4rem, 4.2vw, 3.5rem); }
-.intake-sheet h2 { margin-bottom: 1.55rem; }
-.contact-grid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 1rem; }
+.intake-sheet { min-width: 0; padding: clamp(1rem, 4.2vw, 3.5rem); }
+.intake-sheet h2 { margin-bottom: 1.25rem; }
+.contact-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+    align-items: start;
+    column-gap: 1rem;
+}
 .field { display: grid; min-width: 0; gap: .35rem; margin-bottom: 1.1rem; }
+.intake-sheet .field { align-content: start; gap: .25rem; margin-bottom: .5rem; }
 .field label { font-weight: 650; }
 .optional { padding-left: .3rem; color: var(--muted); font-weight: 400; font-size: .875rem; }
 .field input, .field textarea {
@@ -79,11 +90,15 @@ a:hover { text-decoration-thickness: 2px; }
     color: var(--ink);
     font: inherit;
 }
+.intake-sheet .field input { min-block-size: 2.75rem; }
 .field textarea { resize: vertical; min-height: 6rem; }
 .field :is(input, textarea)[readonly] { background: var(--paper); }
 .field :is(input, textarea)[aria-invalid="true"] { border-color: var(--error); }
-.field-error { color: var(--error); font-size: .9rem; }
-.field-error:empty { display: none; }
+/* Leave room for wrapped validation messages without capping longer text. */
+.field-error { min-block-size: 2lh; color: var(--error); font-size: .875rem; line-height: 1.4; }
+@media (min-width: 75rem) {
+    #name-error, #comment-error { min-block-size: 1lh; }
+}
 .notice:empty { padding: 0; margin: 0; border: 0; }
 .notice {
     padding: .75rem .9rem;
@@ -95,7 +110,9 @@ a:hover { text-decoration-thickness: 2px; }
 }
 .notice.error { border-color: var(--error); background: var(--error-tint); color: var(--error); }
 .notice.success { border-color: var(--success); background: var(--success-tint); color: var(--success); }
+#intake-status:not(:empty) { margin-block: .75rem 0; }
 .form-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .6rem; }
+.form-actions > button { max-inline-size: 100%; }
 button {
     min-height: 2.75rem;
     padding: .6rem 1rem;
@@ -213,13 +230,13 @@ button.compact { min-height: 2.4rem; padding: .35rem .8rem; }
 
 @media (max-width: 52rem) {
     .intake, .detail-grid { grid-template-columns: minmax(0, 1fr); }
-    .intake-cover { gap: 1.3rem; }
-    .intake-cover p { margin-top: .7rem; }
+    .intake-cover { gap: 1rem; padding: clamp(1rem, 4vw, 3.25rem); }
+    .intake-cover h1 { font-size: clamp(2.25rem, 7vw, 2.7rem); line-height: 1.06; }
+    .intake-cover p { max-width: 36ch; margin-top: .75rem; }
     .intake-cover .intake-receipt { max-width: none; margin: 0; padding-top: .7rem; }
 }
 
 @media (max-width: 33rem) {
-    .contact-grid { grid-template-columns: minmax(0, 1fr); }
     .form-actions { align-items: stretch; flex-direction: column; }
     .detail-section dl { grid-template-columns: minmax(0, 1fr); gap: .15rem; }
     .detail-section dd:not(:last-child) { margin-bottom: .45rem; }
