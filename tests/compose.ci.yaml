@@ -1,0 +1,10 @@
+services:
+  web:
+    image: selekt-qa-app:php8.4
+    ports: !reset []
+  worker:
+    image: selekt-qa-app:php8.4
+
+networks:
+  default:
+    internal: true
