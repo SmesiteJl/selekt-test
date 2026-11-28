@@ -25,7 +25,15 @@ services:
       - mysql_data:/var/lib/mysql
       - ./db/init/001-applications.sql:/docker-entrypoint-initdb.d/001-applications.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql --protocol=TCP -h 127.0.0.1 -u \"$$MYSQL_USER\" \"$$MYSQL_DATABASE\" -Nse 'SELECT 1 FROM applications LIMIT 0' >/dev/null 2>&1"]
+      test:
+        - CMD-SHELL
+        - >-
+          result=$$(MYSQL_PWD="$$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1
+          -u "$$MYSQL_USER" "$$MYSQL_DATABASE" -Nse
+          "SELECT COUNT(*) FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'applications'
+          AND COLUMN_NAME = 'uuid' AND COLUMN_KEY = 'PRI'" 2>/dev/null)
+          && test "$$result" = 1
       interval: 3s
       timeout: 3s
       retries: 20
@@ -47,6 +55,7 @@ services:
     <<: *app
     init: true
     command: ["php", "bin/worker.php"]
+    stop_signal: SIGTERM
     deploy:
       replicas: 1
     stop_grace_period: 30s
@@ -57,9 +66,9 @@ services:
       BITRIX_PRIORITY_LOW_ID: ${BITRIX_PRIORITY_LOW_ID:?Set BITRIX_PRIORITY_LOW_ID in .env}
       BITRIX_PRIORITY_NORMAL_ID: ${BITRIX_PRIORITY_NORMAL_ID:?Set BITRIX_PRIORITY_NORMAL_ID in .env}
       BITRIX_PRIORITY_HIGH_ID: ${BITRIX_PRIORITY_HIGH_ID:?Set BITRIX_PRIORITY_HIGH_ID in .env}
-      LLM_BASE_URL: ${LLM_BASE_URL:?Set LLM_BASE_URL in .env}
-      LLM_MODEL: ${LLM_MODEL:?Set LLM_MODEL in .env}
-      LLM_API_KEY: ${LLM_API_KEY:?Set LLM_API_KEY in .env}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
 
 volumes:
   mysql_data:

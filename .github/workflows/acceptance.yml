@@ -72,3 +72,4 @@ jobs:
             compose.yaml
             compose.registry.yaml
             db/init/001-applications.sql
+            db/migrations/002-compact-applications.sql

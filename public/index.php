@@ -168,8 +168,8 @@ function dispatchOperator(string $path, string $method): void
     }
     if ($path === '/admin') {
         if (allowMethod($method, 'GET')) {
-            $before = filter_input(INPUT_GET, 'before', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-            if ($before === false) {
+            $before = applicationUuid($_GET['before'] ?? null);
+            if ($before === null && isset($_GET['before'])) {
                 showError(400, 'Некорректный номер страницы');
                 return;
             }
@@ -196,7 +196,7 @@ function dispatchOperator(string $path, string $method): void
         }
         $accepted = (new Applications(db()))->requestAction($uuid, $action);
         $_SESSION['notice'] = [$uuid, $accepted
-            ? ($action === 'retry' ? 'Запрос на повтор сохранён.' : 'Запрос на проверку в CRM сохранён.')
+            ? ($action === 'retry' ? 'Повтор запланирован.' : 'Запрос на проверку в CRM сохранён.')
             : 'Действие сейчас недоступно. Проверьте текущее состояние заявки.'];
         redirect($details);
         return;

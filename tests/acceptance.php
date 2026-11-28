@@ -75,11 +75,10 @@ qaCase('validation, concurrent replay, conflict and independent submissions', st
     foreach ([$first, $second] as $index => $submission) {
         $id = 1001 + $index;
         $remote = new QaTransport();
-        $remote->expect('add', static function (array $payload) use ($database, $submission, $id): array {
+        $remote->expect('add', static function (array $payload, string $url) use ($database, $submission, $id): array {
             $row = $database->row($submission);
-            qaEqual('add', $row['step'], 'add reached the network before its durable marker');
             qaEqual('normal', $row['priority'], 'empty comment did not default to normal');
-            qaCheckAdd($payload, $row, 'normal');
+            qaCheckAdd($url, $payload, $row, 'normal');
             return qaLead($id);
         });
         qaWork($remote);
@@ -92,13 +91,13 @@ qaCase('validation, concurrent replay, conflict and independent submissions', st
 qaCase('LLM success, timeout and malformed output affect only priority', static function () use ($database): void {
     $valid = qaLlm('{"priority":"high"}');
     $cases = [
-        [$valid, 'high', 'llm'],
-        [qaLlm('{"priority":"normal"}'), 'normal', 'llm'],
-        [qaTimeout(), 'normal', 'fallback'],
-        [qaLlm('{"priority":"high","unexpected":true}'), 'normal', 'fallback'],
+        [$valid, 'high', false],
+        [qaLlm('{"priority":"normal"}'), 'normal', false],
+        [qaTimeout(), 'normal', true],
+        [qaLlm('{"priority":"high","unexpected":true}'), 'normal', true],
     ];
     $fallbackReasons = [];
-    foreach ($cases as $index => [$response, $priority, $source]) {
+    foreach ($cases as $index => [$response, $priority, $fallback]) {
         $submission = qaSubmission();
         qaAccepted($submission);
         $id = 1101 + $index;
@@ -111,21 +110,74 @@ qaCase('LLM success, timeout and malformed output affect only priority', static 
             }
             return $response;
         });
-        $remote->expect('add', static function (array $payload) use ($database, $submission, $priority, $source, $id): array {
+        $reason = null;
+        $remote->expect('add', static function (array $payload, string $url) use ($database, $submission, $priority, $fallback, $id, &$reason): array {
             $row = $database->row($submission);
             qaEqual($priority, $row['priority'], 'priority was not persisted before add');
-            qaEqual($source, $row['priority_source'], 'incorrect priority source');
-            qaCheckAdd($payload, $row, $priority);
+            $reason = $row['priority_reason'];
+            if ($fallback) {
+                qaCheck(is_string($reason) && $reason !== '', 'fallback reason was not persisted before add');
+            } else {
+                qaEqual(null, $reason, 'successful classification persisted a fallback reason');
+            }
+            qaCheckAdd($url, $payload, $row, $priority);
             return qaLead($id);
         });
         qaWork($remote);
         $sent = qaSent($database, $submission, $id);
-        if ($source === 'fallback') {
-            qaCheck(is_string($sent['priority_reason']) && $sent['priority_reason'] !== '', 'fallback reason was not persisted');
-            $fallbackReasons[] = $sent['priority_reason'];
+        qaEqual($reason, $sent['priority_reason'], 'delivery changed the priority reason');
+        if ($fallback) {
+            $fallbackReasons[] = $reason;
         }
     }
     qaEqual(2, count(array_unique($fallbackReasons)), 'timeout and malformed output lacked distinct reasons');
+});
+
+qaCase('missing optional LLM key never calls the model and still delivers', static function () use ($database): void {
+    $key = getenv('LLM_API_KEY');
+    putenv('LLM_API_KEY=');
+    try {
+        $submission = qaSubmission();
+        qaAccepted($submission);
+        $remote = new QaTransport();
+        $remote->expect('add', static function (array $payload, string $url) use ($database, $submission): array {
+            $row = $database->row($submission);
+            qaEqual('llm_config', $row['priority_reason'], 'missing key did not persist the fallback reason');
+            qaCheckAdd($url, $payload, $row, 'normal');
+            return qaLead(1105);
+        });
+        qaWork($remote);
+        qaSent($database, $submission, 1105);
+    } finally {
+        putenv('LLM_API_KEY=' . $key);
+    }
+});
+
+qaCase('a real DNS failure can retry safely without waiting for reconciliation', static function () use ($database): void {
+    $webhook = getenv('BITRIX_WEBHOOK_BASE_URL');
+    putenv('BITRIX_WEBHOOK_BASE_URL=https://selekt-unresolvable.invalid/rest/1/test-token/');
+    try {
+        $submission = qaSubmission('');
+        qaAccepted($submission);
+        $worker = new Delivery(new Applications(db()), new Integrations());
+        qaEqual(true, $worker->runOne(), 'worker did not attempt the add');
+        $row = $database->row($submission);
+        qaEqual('retry', $row['status'], 'failed DNS resolution required reconciliation');
+        qaEqual('crm_connect', $row['error_code'], 'DNS failure lost its connection diagnosis');
+        qaEqual(1, (int) $row['temporary_failures'], 'DNS failure did not consume one retry');
+        qaWork(new QaTransport(), false);
+
+        $database->fixture('make-retry-ready', $submission);
+        $remote = new QaTransport();
+        $remote->expect('add', static function (array $payload, string $url) use ($database, $submission): array {
+            qaCheckAdd($url, $payload, $database->row($submission), 'normal');
+            return qaLead(1106);
+        });
+        qaWork($remote);
+        qaSent($database, $submission, 1106);
+    } finally {
+        putenv('BITRIX_WEBHOOK_BASE_URL=' . $webhook);
+    }
 });
 
 qaCase('confirmed temporary refusal honors retry timing and ownership', static function () use ($database): void {
@@ -138,22 +190,24 @@ qaCase('confirmed temporary refusal honors retry timing and ownership', static f
     qaWork($remote);
     $retry = $database->row($submission);
     qaEqual('retry', $retry['status'], 'known temporary refusal was not retryable');
-    qaEqual('temporary', $retry['last_result'], 'temporary diagnosis was not persisted');
+    qaEqual('crm_rate_limit', $retry['error_code'], 'rate-limit diagnosis was not persisted');
     qaEqual(1, (int) $retry['temporary_failures'], 'temporary refusal counter was not persisted');
     qaCheck((int) $retry['seconds_until_ready'] >= 85, 'Retry-After was not honored');
-    $actions->requestAction($submission['uuid'], 'retry');
+    qaEqual(true, $actions->requestAction($submission['uuid'], 'retry'), 'already scheduled retry was not acknowledged');
+    $scheduled = $database->row($submission);
+    qaEqual($retry['available_at'], $scheduled['available_at'], 'repeated retry changed the schedule');
+    qaEqual($retry['temporary_failures'], $scheduled['temporary_failures'], 'repeated retry reset the budget');
     qaWork(new QaTransport(), false);
     $database->fixture('make-retry-ready', $submission);
 
     $remote = new QaTransport();
-    $remote->expect('add', static function (array $payload) use ($database, $submission, $actions, $retry): array {
+    $remote->expect('add', static function (array $payload, string $url) use ($database, $submission, $actions, $retry): array {
         qaEqual(false, $actions->requestAction($submission['uuid'], 'retry'), 'operator bypassed an active attempt');
         qaWork(new QaTransport(), false);
         $row = $database->row($submission);
         qaEqual($retry['originator_id'], $row['originator_id'], 'retry changed the saved originator');
-        qaEqual($retry['origin_id'], $row['origin_id'], 'retry changed the saved origin ID');
         qaEqual($retry['portal_host'], $row['portal_host'], 'retry changed the saved portal');
-        qaCheckAdd($payload, $row, 'low');
+        qaCheckAdd($url, $payload, $row, 'low');
         return qaResponse(429, ['error' => ['code' => 'BITRIX_REST_V3_EXCEPTION_RATELIMITEXCEPTION']], 60);
     });
     qaWork($remote);
@@ -169,6 +223,49 @@ qaCase('confirmed temporary refusal honors retry timing and ownership', static f
     qaSent($database, $submission, 1201);
 });
 
+qaCase('exhausted retry budget requires operator retry without bypassing the cooldown', static function () use ($database): void {
+    $submission = qaSubmission('');
+    qaAccepted($submission);
+    $refusal = qaResponse(503, ['error' => ['code' => 'QUERY_LIMIT_EXCEEDED']], 90);
+    for ($failures = 1; $failures <= 4; $failures++) {
+        $remote = new QaTransport();
+        $remote->expect('add', $refusal);
+        qaWork($remote);
+        $row = $database->row($submission);
+        qaEqual($failures, (int) $row['temporary_failures'], 'temporary refusal consumed the wrong retry budget');
+        qaEqual($failures < 4 ? 'retry' : 'fix', $row['status'], 'retry budget stopped at the wrong attempt');
+        if ($failures < 4) {
+            $database->fixture('make-retry-ready', $submission);
+        }
+    }
+    qaCheck((int) $row['seconds_until_ready'] >= 85, 'exhaustion lost the provider cooldown');
+    qaWork(new QaTransport(), false);
+    $actions = new Applications(db());
+    qaEqual(true, $actions->requestAction($submission['uuid'], 'retry'), 'operator could not rearm exhausted retries');
+    $rearmed = $database->row($submission);
+    qaEqual('retry', $rearmed['status'], 'operator did not rearm exhausted retries');
+    qaEqual(0, (int) $rearmed['temporary_failures'], 'operator did not reset the exhausted retry budget');
+    qaEqual($row['available_at'], $rearmed['available_at'], 'operator retry bypassed the provider cooldown');
+    qaWork(new QaTransport(), false);
+    $database->fixture('make-retry-ready', $submission);
+    $remote = new QaTransport();
+    $remote->expect('add', qaLead(1202));
+    qaWork($remote);
+    qaSent($database, $submission, 1202);
+});
+
+qaCase('Retry-After beyond the database date range never enables an early retry', static function () use ($database): void {
+    $submission = qaSubmission('');
+    qaAccepted($submission);
+    $remote = new QaTransport();
+    $remote->expect('add', qaResponse(429, ['error' => ['code' => 'OPERATION_TIME_LIMIT']], PHP_INT_MAX));
+    qaWork($remote);
+    $row = $database->row($submission);
+    qaEqual('retry', $row['status'], 'an extreme delay stopped delivery from recording a confirmed refusal');
+    qaCheck(str_starts_with($row['available_at'] ?? '', '9999-12-31'), 'extreme delay was not safely bounded');
+    qaWork(new QaTransport(), false);
+});
+
 qaCase('confirmed permanent refusal requires operator retry', static function () use ($database): void {
     $submission = qaSubmission('');
     qaAccepted($submission);
@@ -177,8 +274,7 @@ qaCase('confirmed permanent refusal requires operator retry', static function ()
     qaWork($remote);
     $row = $database->row($submission);
     qaEqual('fix', $row['status'], 'known permanent refusal was not held for a fix');
-    qaEqual('rejected', $row['last_result'], 'permanent diagnosis was not persisted');
-    qaEqual(401, (int) $row['error_http'], 'permanent refusal lost its safe HTTP status');
+    qaEqual('crm_access', $row['error_code'], 'permanent refusal lost its access diagnosis');
     qaWork(new QaTransport(), false);
     $actions = new Applications(db());
     qaEqual(true, $actions->requestAction($submission['uuid'], 'retry'), 'operator could not rearm a confirmed refusal');
@@ -189,7 +285,7 @@ qaCase('confirmed permanent refusal requires operator retry', static function ()
     qaEqual(false, $actions->requestAction($submission['uuid'], 'retry'), 'sent application could be rearmed');
 });
 
-qaCase('restart before marker resumes from the last saved step', static function () use ($database): void {
+qaCase('restart before marker reuses any saved priority', static function () use ($database): void {
     foreach (['claimed', 'prioritized'] as $index => $stage) {
         $submission = qaSubmission();
         qaAccepted($submission);
@@ -199,7 +295,7 @@ qaCase('restart before marker resumes from the last saved step', static function
         }
         qaCrash($remote, $stage, $submission);
         $row = $database->row($submission);
-        qaEqual('classify', $row['step'], 'interruption reached the add marker too early');
+        qaEqual('preparing', $row['status'], 'interruption reached the add marker too early');
         qaEqual($stage === 'claimed' ? null : 'high', $row['priority'], 'priority checkpoint was not durable');
         qaWork(new QaTransport(), false);
         $database->fixture('expire-lease', $submission);
@@ -219,12 +315,12 @@ qaCase('restart after marker only lists; empty result needs manual recheck', sta
     $submission = qaSubmission('');
     qaAccepted($submission);
     qaCrash(new QaTransport(), 'marked', $submission);
-    qaEqual('add', $database->row($submission)['step'], 'add marker was not durable');
+    qaEqual('adding', $database->row($submission)['status'], 'add marker was not durable');
     $database->fixture('expire-lease', $submission);
     $remote = new QaTransport();
-    $remote->expect('list', static function (array $payload) use ($database, $submission): array {
+    $remote->expect('list', static function (array $payload, string $url) use ($database, $submission): array {
         $row = $database->row($submission);
-        qaCheckList($payload, $row);
+        qaCheckList($url, $payload, $row);
         return qaListing($row);
     });
     qaWork($remote);
@@ -243,9 +339,9 @@ qaCase('restart after marker only lists; empty result needs manual recheck', sta
     qaEqual($firstRequest['available_at'], qaReview($database, $submission, true)['available_at'],
         'repeat of the same operator request queued the work again');
     $remote = new QaTransport();
-    $remote->expect('list', static function (array $payload) use ($database, $submission): array {
+    $remote->expect('list', static function (array $payload, string $url) use ($database, $submission): array {
         $row = $database->row($submission);
-        qaCheckList($payload, $row);
+        qaCheckList($url, $payload, $row);
         return qaListing($row, 1501);
     });
     qaWork($remote);
@@ -260,20 +356,27 @@ qaCase('queued and active reconciliation survive separate restarts', static func
     qaCrash($remote, 'review_queued', $submission);
     qaReview($database, $submission, true);
     $remote = new QaTransport();
-    $remote->expect('list', static function (array $payload) use ($database, $submission): array {
+    $remote->expect('list', static function (array $payload, string $url) use ($database, $submission): array {
         $row = $database->row($submission);
-        qaCheckList($payload, $row);
+        qaCheckList($url, $payload, $row);
         return qaListing($row, 1601);
     });
     qaCrash($remote, 'list_returned', $submission);
     $row = $database->row($submission);
-    qaEqual('working', $row['status'], 'active reconciliation was not held by a lease');
-    qaEqual('reconcile', $row['step'], 'active reconciliation lost its work type');
+    qaEqual('reconciling', $row['status'], 'interrupted lookup did not retain its active status');
     qaEqual(null, $row['lead_id'], 'test interrupted after the list result was persisted');
     qaWork(new QaTransport(), false);
     $database->fixture('expire-lease', $submission);
+    $actions = new Applications(db());
+    qaEqual(false, $actions->finish($row, 'sent', ['id' => 1698]), 'expired owner persisted a result before a new claim');
     $restarted = new QaTransport();
-    $restarted->expect('list', qaListing($row, 1601));
+    $restarted->expect('list', static function (array $payload, string $url) use ($actions, $database, $submission, $row): array {
+        $current = $database->row($submission);
+        qaCheckList($url, $payload, $current);
+        qaCheck($current['lease_token'] !== $row['lease_token'], 'replacement reused the expired token');
+        qaEqual(false, $actions->finish($row, 'sent', ['id' => 1699]), 'stale owner persisted a result during a new claim');
+        return qaListing($row, 1601);
+    });
     qaWork($restarted);
     qaSent($database, $submission, 1601);
 });
@@ -287,7 +390,7 @@ qaCase('empty, ambiguous, incomplete, failed and wrong-portal lookups hold revie
     qaCrash($remote, 'review_queued', $submission);
     $queued = qaReview($database, $submission, true);
     $incomplete = qaResponse(200, ['result' => [
-        'items' => [['id' => 1701, 'originatorId' => $queued['originator_id'], 'originId' => $queued['origin_id']]],
+        'items' => [['id' => 1701, 'originatorId' => $queued['originator_id'], 'originId' => $queued['uuid']]],
         'next' => 2,
     ]]);
     $cases = [qaListing($queued), qaListing($queued, 1701, 1702), $incomplete, qaResponse(500), null];
@@ -323,7 +426,7 @@ qaCase('late add result cannot overwrite a newer reconciliation', static functio
     $remote->expect('add', qaLead(1801));
     $fenced = false;
     $worker = qaWorker($remote, static function (string $stage) use ($database, $submission, &$fenced): void {
-        if ($stage !== 'before_result') {
+        if ($stage !== 'add_returned') {
             return;
         }
         $database->fixture('expire-lease', $submission);
@@ -337,4 +440,32 @@ qaCase('late add result cannot overwrite a newer reconciliation', static functio
     $remote->done();
     qaCheck($fenced, 'test did not interleave the reconciliation with a stale result');
     qaSent($database, $submission, 1802);
+});
+
+qaCase('listing continues strictly after a UUID when timestamps tie', static function (): void {
+    $pdo = db();
+    $applications = new Applications($pdo);
+    $uuids = array_column([qaSubmission(), qaSubmission(), qaSubmission(), qaSubmission()], 'uuid');
+    rsort($uuids, SORT_STRING);
+    $older = array_shift($uuids); // Its UUID alone would sort before all three newer rows.
+    $ordered = [...$uuids, $older];
+    $data = qaSubmission('');
+    $insert = $pdo->prepare('INSERT INTO applications (uuid, name, phone, email, comment, created_at)
+        VALUES (:uuid, :name, :phone, :email, :comment, :created_at)');
+    $pdo->beginTransaction();
+    try {
+        foreach ($ordered as $uuid) {
+            $insert->execute(array_replace($data, [
+                'uuid' => $uuid,
+                'created_at' => $uuid === $older ? '2099-01-01 00:00:00' : '2099-01-02 00:00:00',
+            ]));
+        }
+        $first = array_column($applications->listing(null), 'uuid');
+        qaEqual($ordered, array_slice($first, 0, 4), 'listing did not sort by descending timestamp and UUID');
+        $next = array_column($applications->listing($uuids[1]), 'uuid');
+        qaEqual([$uuids[2], $older], array_slice($next, 0, 2), 'cursor skipped or repeated rows at the same timestamp');
+        qaEqual($first, array_column($applications->listing(qaSubmission()['uuid']), 'uuid'), 'missing cursor did not start at the first page');
+    } finally {
+        $pdo->rollBack();
+    }
 });

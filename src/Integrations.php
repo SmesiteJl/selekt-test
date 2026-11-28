@@ -101,16 +101,22 @@ final class Integrations
             return $failure;
         }
         $ok = curl_exec($curl) !== false;
-        $error = $ok ? null : (curl_errno($curl) === CURLE_OPERATION_TIMEDOUT ? 'timeout' : 'transport');
+        $status = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+        $error = $ok ? null : match (curl_errno($curl)) {
+            CURLE_COULDNT_RESOLVE_HOST, CURLE_COULDNT_RESOLVE_PROXY, CURLE_COULDNT_CONNECT
+                => $status === 0 ? 'connect' : 'transport',
+            CURLE_OPERATION_TIMEDOUT => 'timeout',
+            default => 'transport',
+        };
         return [
-            'status' => (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE),
+            'status' => $status,
             'body' => $ok ? $body : '',
             'retryAfter' => $ok ? $retryAfter : null,
             'error' => $error,
         ];
     }
 
-    /** @return array{priority: string, source: string, reason: ?string} */
+    /** @return array{priority: string, reason: ?string} */
     public function classify(string $comment): array
     {
         if (trim($comment) === '') {
@@ -121,7 +127,7 @@ final class Integrations
         $key = getenv('LLM_API_KEY') ?: '';
         if ($base !== 'https://openrouter.ai/api/v1' || !str_ends_with($model, ':free')
             || !preg_match('/\A[\x21-\x7E]+\z/', $key)) {
-            return self::fallback('llm_transport');
+            return self::fallback('llm_config');
         }
         $response = ($this->post)(
             $base . '/chat/completions',
@@ -182,7 +188,7 @@ final class Integrations
             || count(get_object_vars($answer)) !== 1) {
             return self::fallback('llm_response');
         }
-        return ['priority' => $answer->priority, 'source' => 'llm', 'reason' => null];
+        return ['priority' => $answer->priority, 'reason' => null];
     }
 
     public function add(array $row): array
@@ -201,28 +207,29 @@ final class Integrations
             'email' => [['value' => $row['email'], 'valueTypeId' => 'WORK']],
             'comments' => $row['comment'],
             'originatorId' => $row['originator_id'],
-            'originId' => $row['origin_id'],
+            'originId' => $row['uuid'],
             $this->priorityField => $priorityId,
         ]]);
         $http = $response['status'];
         if ($response['error'] !== null) {
-            return self::failure('unknown', self::crmTransportCode($response['error']), $http);
+            $kind = $response['error'] === 'connect' ? 'temporary' : 'unknown';
+            return self::failure($kind, self::crmTransportCode($response['error']));
         }
         $json = json_decode($response['body'], false, 32);
         if ($http !== 200) {
             $code = self::crmHttpCode($http, $json);
             if ($code === 'crm_rate_limit') {
-                $result = self::failure('temporary', $code, $http);
+                $result = self::failure('temporary', $code);
                 // The legacy block has no header; REST 3.0 normally supplies the remaining time.
                 $result['retryAfter'] = $response['retryAfter'] ?? ($http === 429 ? 300 : 0);
                 return $result;
             }
             $kind = in_array($code, ['crm_access', 'crm_validation', 'crm_method'], true) ? 'rejected' : 'unknown';
-            return self::failure($kind, $code, $http);
+            return self::failure($kind, $code);
         }
         $id = $json->result->id ?? null;
         if (!$json instanceof stdClass || property_exists($json, 'error') || !is_int($id) || $id < 1) {
-            return self::failure('unknown', 'crm_response', $http);
+            return self::failure('unknown', 'crm_response');
         }
         return ['kind' => 'sent', 'id' => $id];
     }
@@ -239,39 +246,39 @@ final class Integrations
             'select' => ['id', 'originatorId', 'originId'],
             'filter' => [
                 ['originatorId', '=', $row['originator_id']],
-                ['originId', '=', $row['origin_id']],
+                ['originId', '=', $row['uuid']],
             ],
             'pagination' => ['limit' => self::MATCH_LIMIT, 'offset' => 0],
         ]);
         $http = $response['status'];
         if ($response['error'] !== null) {
-            return self::failure('unresolved', self::crmTransportCode($response['error']), $http);
+            return self::failure('unresolved', self::crmTransportCode($response['error']));
         }
         $json = json_decode($response['body'], false, 32);
         if ($http !== 200) {
-            return self::failure('unresolved', self::crmHttpCode($http, $json), $http);
+            return self::failure('unresolved', self::crmHttpCode($http, $json));
         }
         $items = $json->result->items ?? null;
         if (!$json instanceof stdClass || property_exists($json, 'error') || !is_array($items)) {
-            return self::failure('unresolved', 'crm_response', $http);
+            return self::failure('unresolved', 'crm_response');
         }
         $id = null;
         foreach ($items as $item) {
             $itemId = $item->id ?? null;
             if (!is_int($itemId) || $itemId < 1 || ($item->originatorId ?? null) !== $row['originator_id']
-                || ($item->originId ?? null) !== $row['origin_id'] || $itemId === $id) {
-                return self::failure('unresolved', 'crm_incomplete', $http);
+                || ($item->originId ?? null) !== $row['uuid'] || $itemId === $id) {
+                return self::failure('unresolved', 'crm_incomplete');
             }
             if ($id !== null) {
-                return self::failure('unresolved', 'multiple_matches', $http);
+                return self::failure('unresolved', 'multiple_matches');
             }
             $id = $itemId;
         }
         // A short first page is complete in REST 3.0. Do not trust a contradictory continuation.
         if (!empty($json->next) || !empty($json->result->next)) {
-            return self::failure('unresolved', 'crm_incomplete', $http);
+            return self::failure('unresolved', 'crm_incomplete');
         }
-        return $id === null ? self::failure('unresolved', 'not_found', $http) : ['kind' => 'sent', 'id' => $id];
+        return $id === null ? self::failure('unresolved', 'not_found') : ['kind' => 'sent', 'id' => $id];
     }
 
     private function crmPost(string $method, array $payload): array
@@ -282,7 +289,7 @@ final class Integrations
     private static function hasIdentity(array $row): bool
     {
         return is_string($row['originator_id']) && $row['originator_id'] !== ''
-            && is_string($row['origin_id']) && $row['origin_id'] !== '';
+            && is_string($row['uuid']) && $row['uuid'] !== '';
     }
 
     private static function crmHttpCode(int $http, mixed $json): string
@@ -331,21 +338,21 @@ final class Integrations
 
     private static function crmTransportCode(string $error): string
     {
-        return $error === 'timeout' ? 'crm_timeout' : 'crm_transport';
+        return match ($error) {
+            'connect' => 'crm_connect',
+            'timeout' => 'crm_timeout',
+            default => 'crm_transport',
+        };
     }
 
-    private static function failure(string $kind, string $code, int $http = 0): array
+    private static function failure(string $kind, string $code): array
     {
-        $result = ['kind' => $kind, 'code' => $code];
-        if ($http > 0) {
-            $result['http'] = $http;
-        }
-        return $result;
+        return ['kind' => $kind, 'code' => $code];
     }
 
     private static function fallback(string $reason): array
     {
-        return ['priority' => 'normal', 'source' => 'fallback', 'reason' => $reason];
+        return ['priority' => 'normal', 'reason' => $reason];
     }
 
     private static function retrySeconds(string $value): ?int

@@ -41,9 +41,9 @@ final class Applications
         }
     }
 
-    public function listing(?int $before): array
+    public function listing(?string $before): array
     {
-        return $this->query('listing', ['before' => $before ?? PHP_INT_MAX])->fetchAll(PDO::FETCH_ASSOC);
+        return $this->query('listing', ['before' => $before])->fetchAll(PDO::FETCH_ASSOC);
     }
 
     public function find(string $uuid): ?array
@@ -64,7 +64,7 @@ final class Applications
         }
         $row = $this->find($uuid);
         return $action === 'reconcile'
-            ? $row !== null && $row['status'] === 'review' && (bool) $row['reconcile_pending']
+            ? $row !== null && $row['status'] === 'reconcile_queued'
             : $row !== null && $row['status'] === 'retry';
     }
 
@@ -96,14 +96,12 @@ final class Applications
         ])->rowCount() === 1;
     }
 
-    public function finish(array $row, string $status, string $step, string $result, array $details = []): bool
+    public function finish(array $row, string $status, array $details = [], bool $temporary = false): bool
     {
         return $this->query('finish', $this->owner($row) + [
-            'current_step' => $row['step'], 'status' => $status, 'next_step' => $step,
-            'lead_id' => $details['id'] ?? null, 'result' => $result,
-            'error_code' => $details['code'] ?? null, 'error_http' => $details['http'] ?? null,
-            'reconcile_pending' => !empty($details['reconcile']) ? 1 : 0,
-            'delay' => $details['delay'] ?? null, 'temporary_increment' => $result === 'temporary' ? 1 : 0,
+            'current_status' => $row['status'], 'status' => $status,
+            'lead_id' => $details['id'] ?? null, 'error_code' => $details['code'] ?? null,
+            'delay' => $details['delay'] ?? null, 'temporary_increment' => $temporary ? 1 : 0,
         ])->rowCount() === 1;
     }
 
