@@ -6,6 +6,24 @@
 
 Нужны Docker Engine/Desktop с Compose v2, доступ к реестрам Docker и HTTPS из контейнеров к OpenRouter и Битрикс24. PHP, MySQL и cron на хосте не нужны.
 
+### Готовый образ с GitHub
+
+После успешной приёмки на `main` GitHub Actions публикует [образ для Linux x86-64 и ARM64](https://github.com/SmesiteJl/selekt-test/pkgs/container/selekt-test). Образ общий для `web` и `worker`; MySQL запускается отдельно и хранит данные в именованном томе.
+
+```sh
+docker pull ghcr.io/smesitejl/selekt-test:main
+```
+
+Для запуска всего стека возьмите ZIP `selekt-deploy` из [успешного запуска Actions](https://github.com/SmesiteJl/selekt-test/actions/workflows/acceptance.yml) или клонируйте репозиторий. Распакуйте файлы в одну папку и заполните `.env` по инструкции ниже. Запустите из этой папки (Compose v2.24.4+):
+
+```sh
+docker compose -f compose.yaml -f compose.registry.yaml up --pull always --no-build -d --wait
+```
+
+Для воспроизводимого развёртывания задайте `SELEKT_IMAGE=ghcr.io/smesitejl/selekt-test:sha-<полный-SHA-коммита>` в `.env`, выбрав версию из Packages; `main` обновляется при публикации. На сервере используйте HTTPS-прокси и не выставляйте порт MySQL наружу.
+
+### Настройка `.env` и локальная сборка
+
 ```sh
 if [ ! -e .env ]; then (umask 077; cp .env.example .env); fi
 ```
@@ -21,6 +39,8 @@ printf '%s' "$operator_password" | docker run --rm -i php:8.4-apache-bookworm \
   php -r 'echo password_hash(stream_get_contents(STDIN), PASSWORD_DEFAULT), PHP_EOL;'
 unset operator_password
 ```
+
+Для установки из готового образа используйте команду из раздела выше. Для сборки из исходников:
 
 ```sh
 docker compose config --quiet

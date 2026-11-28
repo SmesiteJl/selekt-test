@@ -1,0 +1,9 @@
+x-registry: &registry
+  build: !reset null
+  image: ${SELEKT_IMAGE:-ghcr.io/smesitejl/selekt-test:main}
+
+services:
+  web:
+    <<: *registry
+  worker:
+    <<: *registry
