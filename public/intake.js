@@ -55,7 +55,7 @@ function validate(values) {
     } else if (exceedsLimit(values.phone, limits.phone)) {
         errors.phone = `Телефон должен содержать не больше ${limits.phone} символов.`;
     } else if (!/^\+?[0-9 ().-]+$/.test(phone)) {
-        errors.phone = 'Используйте цифры, пробелы, скобки, дефисы, точки и + в начале номера.';
+        errors.phone = 'Цифры, пробелы, скобки, точки, дефисы и + в начале.';
     } else {
         const digits = phone.replace(/[^0-9]/g, '').length;
         if (digits < 7 || digits > 15) errors.phone = 'В номере должно быть от 7 до 15 цифр.';
@@ -129,7 +129,9 @@ for (const field of fields) {
             setState('ready');
             setNotice('', '');
         }
+        const hadError = field.control.getAttribute('aria-invalid') === 'true';
         setFieldError(field, '');
+        if (hadError && !form.querySelector('[aria-invalid="true"]')) setNotice('', '');
     });
 }
 
